@@ -1,0 +1,142 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  PYTHON_VERSION: "3.12"
+  UV_FROZEN: "1"
+
+jobs:
+  rust:
+    name: Rust · fmt, clippy, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  python:
+    name: Python · lint, types, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install (builds the Rust extension)
+        run: uv sync
+      - name: Ruff
+        run: |
+          uv run ruff format --check .
+          uv run ruff check --output-format=github .
+      - name: Mypy (strict)
+        run: uv run mypy
+      - name: OpenAPI schema is up to date
+        run: uv run python scripts/export_openapi.py --check
+      - name: Tests (unit, integration with Testcontainers, end-to-end)
+        run: uv run pytest --cov=precedent --cov-report=term --cov-report=xml --junitxml=reports/junit.xml
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            coverage.xml
+            reports/junit.xml
+
+  evaluation:
+    name: Evaluation · quality gates
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: precedent
+          POSTGRES_PASSWORD: precedent
+          POSTGRES_DB: precedent
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U precedent" --health-interval 5s --health-timeout 3s
+          --health-retries 20
+    env:
+      PRECEDENT_DATABASE_URL: postgresql+asyncpg://precedent:precedent@localhost:5432/precedent
+      PRECEDENT_REDIS_URL: ""
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --no-dev
+      - run: uv run --no-dev precedent db upgrade
+      - name: Evaluate against eval/golden.jsonl
+        run: >-
+          uv run --no-dev precedent eval --gates eval/gates.toml
+          --report reports/eval.json --summary "$GITHUB_STEP_SUMMARY"
+      - name: Benchmark Rust kernels against the Python references
+        run: |
+          uv sync
+          { echo "### Rust vs Python"; echo; uv run python -m benchmarks.run; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: reports/eval.json
+
+  docker:
+    name: Docker · image and compose smoke test
+    runs-on: ubuntu-latest
+    env:
+      PRECEDENT_IMAGE: precedent:ci
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: precedent:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Start the stack
+        run: docker compose up -d --wait --no-build
+      - name: Ingest the example corpus and query it
+        run: |
+          docker compose run --rm -T cli ingest examples/corpus
+          docker compose run --rm -T cli ask --json "How do I rebuild a lagging ledger replica?" \
+            | python3 -c "import json, sys; assert json.load(sys.stdin)['grounded']"
+          curl -fsS http://localhost:8000/readyz
+      - name: Logs
+        if: failure()
+        run: docker compose logs
+      - name: Stop
+        if: always()
+        run: docker compose down -v
