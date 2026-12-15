@@ -1,0 +1,24 @@
+[package]
+name = "precedent-core"
+description = "Text-processing kernels for Precedent: chunking, error-signature fingerprinting, hashed embeddings and BM25."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+regex.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "kernels"
+harness = false
+
+[lints]
+workspace = true

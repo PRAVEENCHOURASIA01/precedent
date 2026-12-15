@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/precedent-core", "crates/precedent-py"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/precedent-dev/precedent"
+authors = ["Precedent contributors"]
+
+[workspace.dependencies]
+precedent-core = { path = "crates/precedent-core" }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+pyo3 = { version = "0.30", features = ["abi3-py312"] }
+regex = "1.11"
+sha2 = "0.11"
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+cast_possible_truncation = "warn"
+needless_pass_by_value = "warn"
+redundant_clone = "warn"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"
+
+[profile.bench]
+debug = true
