@@ -5,7 +5,7 @@
 //! configuration keys) are rewarded consistently with the rest of the lexical pipeline. IDF is
 //! computed over the candidate set, which is the standard "local BM25" reranking formulation.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::tokenize::tokenize;
 
@@ -27,11 +27,15 @@ impl Default for Bm25Params {
 /// Scores every document in `docs` against `query`. Returns one score per document, in order.
 #[must_use]
 pub fn bm25_scores<S: AsRef<str>>(query: &str, docs: &[S], params: Bm25Params) -> Vec<f64> {
-    let mut seen = HashSet::new();
-    let terms: Vec<String> = tokenize(query)
-        .into_iter()
-        .filter(|t| seen.insert(t.clone()))
-        .collect();
+    // Unique query terms, in first-seen order, mapped to a dense index.
+    let mut terms: Vec<String> = Vec::new();
+    let mut term_index: HashMap<String, usize> = HashMap::new();
+    for term in tokenize(query) {
+        if !term_index.contains_key(&term) {
+            term_index.insert(term.clone(), terms.len());
+            terms.push(term);
+        }
+    }
     if docs.is_empty() {
         return Vec::new();
     }
@@ -39,19 +43,25 @@ pub fn bm25_scores<S: AsRef<str>>(query: &str, docs: &[S], params: Bm25Params) -
         return vec![0.0; docs.len()];
     }
 
-    let term_set: HashSet<&str> = terms.iter().map(String::as_str).collect();
-    let mut term_freqs: Vec<HashMap<String, u32>> = Vec::with_capacity(docs.len());
+    // Term frequencies as a dense `docs x terms` matrix.
+    let width = terms.len();
+    let mut tf = vec![0_u32; docs.len() * width];
     let mut lengths: Vec<f64> = Vec::with_capacity(docs.len());
-    for doc in docs {
+    let mut df = vec![0_u32; width];
+    for (row, doc) in docs.iter().enumerate() {
         let tokens = tokenize(doc.as_ref());
         lengths.push(tokens.len() as f64);
-        let mut tf: HashMap<String, u32> = HashMap::new();
-        for token in tokens {
-            if term_set.contains(token.as_str()) {
-                *tf.entry(token).or_insert(0) += 1;
+        let counts = &mut tf[row * width..(row + 1) * width];
+        for token in &tokens {
+            if let Some(&column) = term_index.get(token.as_str()) {
+                counts[column] += 1;
             }
         }
-        term_freqs.push(tf);
+        for (column, &count) in counts.iter().enumerate() {
+            if count > 0 {
+                df[column] += 1;
+            }
+        }
     }
 
     let n = docs.len() as f64;
@@ -59,27 +69,24 @@ pub fn bm25_scores<S: AsRef<str>>(query: &str, docs: &[S], params: Bm25Params) -
         let mean = lengths.iter().sum::<f64>() / n;
         if mean > 0.0 { mean } else { 1.0 }
     };
-    let idf: Vec<f64> = terms
+    let idf: Vec<f64> = df
         .iter()
-        .map(|term| {
-            let df = term_freqs.iter().filter(|tf| tf.contains_key(term)).count() as f64;
+        .map(|&df| {
+            let df = f64::from(df);
             (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
         })
         .collect();
 
-    term_freqs
-        .iter()
+    tf.chunks_exact(width)
         .zip(&lengths)
-        .map(|(tf, &dl)| {
-            terms
+        .map(|(counts, &dl)| {
+            let norm = params.k1 * (1.0 - params.b + params.b * dl / avgdl);
+            counts
                 .iter()
                 .zip(&idf)
-                .map(|(term, &idf)| {
-                    let f = f64::from(tf.get(term).copied().unwrap_or(0));
-                    if f == 0.0 {
-                        return 0.0;
-                    }
-                    let norm = params.k1 * (1.0 - params.b + params.b * dl / avgdl);
+                .filter(|(count, _)| **count > 0)
+                .map(|(&count, &idf)| {
+                    let f = f64::from(count);
                     idf * f * (params.k1 + 1.0) / (f + norm)
                 })
                 .sum()
