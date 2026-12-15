@@ -1,0 +1,8 @@
+2024-12-05T11:20:58Z INFO login request user=8812733 node=auth-7
+2024-12-05T11:21:07Z ERROR jwt validation failed: ImmatureSignatureError: The token is not yet valid (iat) for user 8812733
+2024-12-05T11:21:08Z INFO login request user=1290044 node=auth-9
+2024-12-05T11:21:09Z ERROR jwt validation failed: ImmatureSignatureError: The token is not yet valid (iat) for user 1290044
+2024-12-05T11:40:12Z WARN node auth-7 clock offset +90.4s from upstream NTP
+2024-12-05T11:40:13Z WARN node auth-9 clock offset +89.7s from upstream NTP
+2024-12-05T11:50:31Z INFO chronyd restarted on auth-7
+2024-12-05T11:50:33Z INFO chronyd restarted on auth-9

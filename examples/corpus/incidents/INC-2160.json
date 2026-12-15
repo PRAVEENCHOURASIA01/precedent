@@ -1,0 +1,22 @@
+{
+  "id": "INC-2160",
+  "title": "Slow logins from cache-cluster evictions",
+  "severity": "SEV3",
+  "services": ["cache-cluster", "auth-service"],
+  "started_at": "2025-03-02T16:10:00Z",
+  "resolved_at": "2025-03-02T16:55:00Z",
+  "summary": "Login p99 latency reached 4 seconds because sessions were evicted from the shared cache.",
+  "error_samples": [
+    "2025-03-02T16:12:44Z WARN session cache miss rate above 40%",
+    "2025-03-02T16:13:01Z ERROR OOM command not allowed when used memory > 'maxmemory'"
+  ],
+  "timeline": [
+    {"at": "16:10", "event": "New recommendations feature starts caching full responses without TTL"},
+    {"at": "16:18", "event": "Eviction rate above 3,000 keys per second"},
+    {"at": "16:40", "event": "Recommendation keys deleted with SCAN and UNLINK"},
+    {"at": "16:55", "event": "Login latency back to normal"}
+  ],
+  "root_cause": "A new feature wrote large responses to the shared cache without a TTL, filling memory and evicting sessions.",
+  "resolution": "Deleted the recommendation keys in batches with SCAN and UNLINK and disabled the feature until it set TTLs.",
+  "follow_ups": ["Enforce TTLs with the cache-ttl-required lint rule", "Move sessions to the dedicated session-store"]
+}

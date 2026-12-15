@@ -1,0 +1,23 @@
+{
+  "id": "INC-2107",
+  "title": "Notifications delayed by up to 25 minutes",
+  "severity": "SEV2",
+  "services": ["notification-worker", "kafka"],
+  "started_at": "2024-09-18T07:45:00Z",
+  "resolved_at": "2024-09-18T09:05:00Z",
+  "summary": "Push and e-mail notifications were delayed because the notification-worker consumer group kept rebalancing.",
+  "error_samples": [
+    "2024-09-18T07:51:02Z ERROR commit failed: CommitFailedError: the group has already rebalanced and assigned the partitions to another member",
+    "2024-09-18T07:51:40Z WARN email provider latency p99=14.2s"
+  ],
+  "timeline": [
+    {"at": "07:45", "event": "E-mail provider latency rises"},
+    {"at": "07:58", "event": "Consumer lag alert fires at 50,000 messages"},
+    {"at": "08:30", "event": "max.poll.records lowered from 500 to 100 and workers restarted"},
+    {"at": "08:40", "event": "notify.email.circuit_breaker enabled"},
+    {"at": "09:05", "event": "Lag back under 1,000 messages"}
+  ],
+  "root_cause": "Slow e-mail provider responses made each poll loop exceed max.poll.interval.ms, triggering continuous rebalances.",
+  "resolution": "Lowered max.poll.records to 100, restarted workers and enabled the e-mail circuit breaker.",
+  "follow_ups": ["Process e-mail sends asynchronously from the poll loop"]
+}

@@ -1,0 +1,22 @@
+{
+  "id": "INC-2133",
+  "title": "Logins failing with token not yet valid",
+  "severity": "SEV2",
+  "services": ["auth-service"],
+  "started_at": "2024-12-05T11:20:00Z",
+  "resolved_at": "2024-12-05T12:02:00Z",
+  "summary": "About 15% of logins failed because two auth-service nodes had clocks running 90 seconds fast.",
+  "error_samples": [
+    "2024-12-05T11:21:07Z ERROR jwt validation failed: ImmatureSignatureError: The token is not yet valid (iat) for user 8812733",
+    "2024-12-05T11:21:09Z ERROR jwt validation failed: ImmatureSignatureError: The token is not yet valid (iat) for user 1290044"
+  ],
+  "timeline": [
+    {"at": "11:20", "event": "Login failure rate rises to 15%"},
+    {"at": "11:41", "event": "Clock skew of 90 seconds found on nodes auth-7 and auth-9"},
+    {"at": "11:50", "event": "chronyd restarted on the affected nodes"},
+    {"at": "12:02", "event": "Login success rate back to normal"}
+  ],
+  "root_cause": "chronyd had stopped on two nodes after an OS image update, so their clocks drifted and issued tokens with future iat claims.",
+  "resolution": "Restarted chronyd on the affected nodes and added 30 seconds of leeway to JWT validation.",
+  "follow_ups": ["Alert on node clock offset above 1 second", "Pin chrony in the OS image"]
+}

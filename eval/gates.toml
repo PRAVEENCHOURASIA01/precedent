@@ -1,0 +1,14 @@
+# Minimum scores for `precedent eval --gates eval/gates.toml` (CI fails below them).
+#
+# Calibrated for the offline provider (hashed embeddings + extractive answers) on
+# examples/corpus, which is what CI runs. Measured on 2026-12-16: recall@5 1.00, mrr 1.00,
+# grounded_rate 1.00, citation_precision 0.80, faithfulness 1.00, keyword_recall 0.47.
+# keyword_recall is low by design for extractive answers; with GPT it is typically far higher.
+[gates]
+"recall@5" = 0.90
+"hit@5" = 0.95
+mrr = 0.85
+grounded_rate = 0.95
+citation_precision = 0.70
+faithfulness = 0.90
+keyword_recall = 0.40
