@@ -92,6 +92,7 @@ async def test_errors_are_reported_as_tool_errors(client: PrecedentClient) -> No
         )
         assert missing.is_error
         assert "404" in missing.content[0].text
+        assert "[request " in missing.content[0].text  # lets an operator find it in the logs
 
 
 async def test_writes_are_opt_in(client: PrecedentClient) -> None:

@@ -53,7 +53,10 @@ async def _call(coro: Awaitable[dict[str, Any]]) -> dict[str, Any]:
     try:
         return await coro
     except PrecedentAPIError as exc:
-        raise ToolError(f"Precedent API error {exc.status} ({exc.title}): {exc.detail}") from exc
+        reference = f" [request {exc.request_id}]" if exc.request_id else ""
+        raise ToolError(
+            f"Precedent API error {exc.status} ({exc.title}): {exc.detail}{reference}"
+        ) from exc
 
 
 def build_server(
