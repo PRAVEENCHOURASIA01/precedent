@@ -82,10 +82,8 @@ def create_app(settings: Settings | None = None, *, container: Container | None 
 
     if settings.tracing_enabled:
         from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor  # noqa: PLC0415
-        from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor  # noqa: PLC0415
 
         FastAPIInstrumentor.instrument_app(app, excluded_urls="healthz,readyz,metrics")
-        HTTPXClientInstrumentor().instrument()  # type: ignore[no-untyped-call]
 
     register_error_handlers(app)
     app.include_router(health.router)

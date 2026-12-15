@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
-repository = "https://github.com/precedent-dev/precedent"
+repository = "https://github.com/PRAVEENCHOURASIA01/precedent"
 authors = ["Precedent contributors"]
 
 [workspace.dependencies]

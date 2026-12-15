@@ -34,7 +34,6 @@ dependencies = [
     "opentelemetry-api>=1.29",
     "opentelemetry-exporter-otlp-proto-http>=1.29",
     "opentelemetry-instrumentation-fastapi>=0.50b0",
-    "opentelemetry-instrumentation-httpx>=0.50b0",
     "opentelemetry-sdk>=1.29",
     "pgvector>=0.3.6",
     "prometheus-client>=0.21",
@@ -51,10 +50,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/precedent-dev/precedent"
-Documentation = "https://github.com/precedent-dev/precedent/tree/main/docs"
-Issues = "https://github.com/precedent-dev/precedent/issues"
-Changelog = "https://github.com/precedent-dev/precedent/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/PRAVEENCHOURASIA01/precedent"
+Documentation = "https://github.com/PRAVEENCHOURASIA01/precedent/tree/main/docs"
+Issues = "https://github.com/PRAVEENCHOURASIA01/precedent/issues"
+Changelog = "https://github.com/PRAVEENCHOURASIA01/precedent/blob/main/CHANGELOG.md"
 
 [project.scripts]
 precedent = "precedent.cli:main"
@@ -115,6 +114,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106", "ANN", "PLR2004", "FBT", "S311", "TC"]
 "benchmarks/**" = ["T20", "S311", "ANN", "PLR0912", "C901", "PLR0915"]
+"scripts/**" = ["T20", "INP001"]
 "src/precedent/cli.py" = ["T20", "PLR0913", "B008"]
 # FastAPI and Alembic evaluate annotations at runtime.
 "src/precedent/api/**" = ["TC001", "TC002", "TC003"]
