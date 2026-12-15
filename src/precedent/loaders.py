@@ -117,7 +117,17 @@ def render_incident(record: dict[str, Any]) -> tuple[str, str]:
 
 
 def load_file(path: Path, root: Path) -> DocumentInput:
+    """Loads one file. Raises ``ValidationError`` naming the file if it cannot be parsed."""
     relative = path.relative_to(root).as_posix()
+    try:
+        return _load_file(path, root, relative)
+    except ValidationError as exc:
+        raise ValidationError(f"{relative}: {exc.message}") from exc
+    except (yaml.YAMLError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+        raise ValidationError(f"{relative}: {exc}") from exc
+
+
+def _load_file(path: Path, root: Path, relative: str) -> DocumentInput:
     inferred = next(
         (
             kind
@@ -131,7 +141,7 @@ def load_file(path: Path, root: Path) -> DocumentInput:
     if path.suffix == ".json":
         record = json.loads(text)
         if not isinstance(record, dict):
-            raise ValidationError(f"{relative}: expected a JSON object")
+            raise ValidationError("expected a JSON object")
         title, content = render_incident(record)
         return DocumentInput(
             source_uri=str(record.get("source_uri") or f"file://{relative}"),

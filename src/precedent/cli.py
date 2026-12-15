@@ -25,8 +25,6 @@ from precedent.domain.models import Scope
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
 
-    from alembic.config import Config
-
     from precedent.client import PrecedentClient
     from precedent.evaluation.harness import EvalReport
 
@@ -129,16 +127,6 @@ def worker() -> None:
 # --------------------------------------------------------------------------- database and keys
 
 
-def _alembic_config(settings: Settings) -> Config:
-    from alembic.config import Config  # noqa: PLC0415
-
-    config = Config()
-    config.set_main_option("script_location", "precedent:migrations")
-    # ConfigParser interpolation treats '%' specially.
-    config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
-    return config
-
-
 @db_app.command("upgrade")
 def db_upgrade(
     revision: Annotated[str, typer.Argument(help="Target revision.")] = "head",
@@ -149,11 +137,12 @@ def db_upgrade(
     """Apply migrations, then create the bootstrap workspace and admin key."""
     from alembic import command  # noqa: PLC0415
 
+    from precedent.infrastructure.db.schema import alembic_config  # noqa: PLC0415
     from precedent.observability.logging import configure_logging  # noqa: PLC0415
 
     settings = _settings()
     configure_logging(settings.log_level, json_output=settings.log_json)
-    command.upgrade(_alembic_config(settings), revision)
+    command.upgrade(alembic_config(settings.database_url), revision)
     console.print(f"[green]Database upgraded to {revision}.[/green]")
     if bootstrap and settings.bootstrap_api_key:
         created = _run(_bootstrap(settings))
@@ -179,7 +168,9 @@ def db_downgrade(revision: Annotated[str, typer.Argument(help="Target revision."
     """Revert migrations down to a revision."""
     from alembic import command  # noqa: PLC0415
 
-    command.downgrade(_alembic_config(_settings()), revision)
+    from precedent.infrastructure.db.schema import alembic_config  # noqa: PLC0415
+
+    command.downgrade(alembic_config(_settings().database_url), revision)
     console.print(f"[yellow]Database downgraded to {revision}.[/yellow]")
 
 
@@ -250,9 +241,14 @@ def ingest(
     wait: Annotated[bool, typer.Option(help="Wait for indexing to finish.")] = True,
 ) -> None:
     """Submit documents from files and directories through the API."""
+    from precedent.domain.errors import ValidationError  # noqa: PLC0415
     from precedent.loaders import load_directory  # noqa: PLC0415
 
-    loaded = [item for path in paths for item in load_directory(path)]
+    try:
+        loaded = [item for path in paths for item in load_directory(path)]
+    except ValidationError as exc:
+        err.print(f"[red]Cannot load documents:[/red] {exc.message}")
+        raise typer.Exit(1) from exc
     if not loaded:
         err.print("[yellow]No supported files found.[/yellow]")
         raise typer.Exit(1)
@@ -385,18 +381,27 @@ def evaluate(
     k: Annotated[int, typer.Option(min=1, max=20, help="Cut-off rank.")] = 5,
     report: Annotated[Path | None, typer.Option(help="Write the JSON report here.")] = None,
     summary: Annotated[Path | None, typer.Option(help="Write a Markdown summary here.")] = None,
+    gates_file: Annotated[
+        Path | None,
+        typer.Option("--gates", exists=True, help="TOML file with a [gates] table of minimums."),
+    ] = None,
     gate: Annotated[
         list[str] | None, typer.Option(help="Quality gate, e.g. 'recall@5=0.8'. Repeatable.")
     ] = None,
 ) -> None:
     """Run the evaluation harness against a golden dataset."""
     from precedent.container import build_container  # noqa: PLC0415
-    from precedent.evaluation.harness import check_gates, load_golden, run_evaluation  # noqa: PLC0415
+    from precedent.evaluation.harness import (  # noqa: PLC0415
+        check_gates,
+        load_gates,
+        load_golden,
+        run_evaluation,
+    )
     from precedent.observability.logging import configure_logging  # noqa: PLC0415
 
     settings = _settings()
     configure_logging("WARNING", json_output=settings.log_json)
-    gates: dict[str, float] = {}
+    gates: dict[str, float] = load_gates(gates_file) if gates_file else {}
     for item in gate or []:
         name, _, value = item.partition("=")
         try:

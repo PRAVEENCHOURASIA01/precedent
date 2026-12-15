@@ -22,6 +22,7 @@ import json
 import re
 import statistics
 import time
+import tomllib
 import uuid
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING
@@ -260,14 +261,16 @@ async def _run_case(
 async def _fetch_cited(
     container: Container, workspace_id: uuid.UUID, answer: Answer
 ) -> dict[int, str]:
-    from precedent.infrastructure.db.repositories import PostgresSearchIndex  # noqa: PLC0415
+    records = await container.index.fetch(workspace_id, [c.chunk_id for c in answer.citations])
+    by_id = {r.chunk_id: r.text for r in records}
+    return {c.index: by_id.get(c.chunk_id, "") for c in answer.citations}
 
-    index = PostgresSearchIndex(container.sessions)
-    records = {
-        r.chunk_id: r.text
-        for r in await index.fetch(workspace_id, [c.chunk_id for c in answer.citations])
-    }
-    return {c.index: records.get(c.chunk_id, "") for c in answer.citations}
+
+def load_gates(path: Path) -> dict[str, float]:
+    """Reads ``[gates]`` from a TOML file: metric name -> minimum value."""
+    with path.open("rb") as handle:
+        table = tomllib.load(handle).get("gates", {})
+    return {str(name): float(value) for name, value in table.items()}
 
 
 def check_gates(report: EvalReport, gates: dict[str, float]) -> list[str]:

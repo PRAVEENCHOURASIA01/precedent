@@ -2,11 +2,16 @@
 
 The API, the worker, the CLI and the evaluation harness all build their object graph here, so
 there is exactly one place that decides which adapter implements which port.
+
+Construction is split in two: :func:`build_container` creates the production adapters
+(Postgres, Redis, model providers) as an :class:`Infrastructure`, and :func:`wire` assembles the
+services from any ``Infrastructure``. Tests call ``wire`` with in-memory adapters, so they
+exercise exactly the production wiring.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from arq import create_pool
@@ -38,36 +43,63 @@ from precedent.services.retrieval import RetrievalConfig, RetrievalService
 from precedent.services.usage import UsageService
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from uuid import UUID
 
-    from arq.connections import ArqRedis
-    from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
     from precedent.config import Settings
     from precedent.domain.ports import (
         AnswerGenerator,
+        ApiKeyRepository,
         Cache,
+        DocumentRepository,
         EmbeddingProvider,
         JobQueue,
+        JobRepository,
         Reranker,
+        SearchIndex,
+        UsageRepository,
+        WorkspaceRepository,
     )
     from precedent.infrastructure.ratelimit import RateLimiter
+
+    Probe = Callable[[], Awaitable[object]]
+    Closer = Callable[[], Awaitable[object]]
 
 log = get_logger(__name__)
 
 
 @dataclass(slots=True)
-class Container:
-    settings: Settings
-    engine: AsyncEngine
-    sessions: async_sessionmaker[AsyncSession]
-    redis: ArqRedis | None
+class Infrastructure:
+    """The adapters behind every port, plus health probes and shutdown hooks."""
+
+    workspaces: WorkspaceRepository
+    api_keys: ApiKeyRepository
+    documents: DocumentRepository
+    jobs: JobRepository
+    usage: UsageRepository
+    index: SearchIndex
     cache: Cache
     queue: JobQueue
     rate_limiter: RateLimiter
-    workspaces: PostgresWorkspaceRepository
-    documents: PostgresDocumentRepository
-    jobs: PostgresJobRepository
+    embedder: EmbeddingProvider
+    generator: AnswerGenerator
+    reranker: Reranker
+    probes: dict[str, Probe] = field(default_factory=dict)
+    closers: list[Closer] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class Container:
+    settings: Settings
+    cache: Cache
+    queue: JobQueue
+    rate_limiter: RateLimiter
+    workspaces: WorkspaceRepository
+    documents: DocumentRepository
+    jobs: JobRepository
+    index: SearchIndex
     embedder: EmbeddingProvider
     generator: AnswerGenerator
     ingestion: IngestionService
@@ -76,30 +108,25 @@ class Container:
     incidents: IncidentService
     api_keys: ApiKeyService
     usage: UsageService
+    probes: dict[str, Probe] = field(default_factory=dict)
+    closers: list[Closer] = field(default_factory=list)
 
     async def check_readiness(self) -> dict[str, str]:
         """Returns component -> "ok" | error description."""
         status: dict[str, str] = {}
-        try:
-            async with self.engine.connect() as conn:
-                await conn.execute(text("SELECT 1"))
-            status["database"] = "ok"
-        except Exception as exc:
-            status["database"] = f"error: {type(exc).__name__}"
-        if self.redis is not None:
+        for name, probe in self.probes.items():
             try:
-                await self.redis.ping()
-                status["redis"] = "ok"
+                await probe()
+                status[name] = "ok"
             except Exception as exc:
-                status["redis"] = f"error: {type(exc).__name__}"
+                status[name] = f"error: {type(exc).__name__}"
         return status
 
     async def aclose(self) -> None:
         if isinstance(self.queue, InProcessJobQueue):
             await self.queue.drain()
-        if self.redis is not None:
-            await self.redis.aclose()
-        await self.engine.dispose()
+        for close in reversed(self.closers):
+            await close()
 
 
 def _providers(settings: Settings) -> tuple[EmbeddingProvider, AnswerGenerator, Reranker]:
@@ -147,37 +174,62 @@ def _providers(settings: Settings) -> tuple[EmbeddingProvider, AnswerGenerator, 
     return embedder, generator, reranker
 
 
+def _database_probe(engine: AsyncEngine) -> Probe:
+    async def probe() -> None:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+
+    return probe
+
+
 async def build_container(settings: Settings) -> Container:
+    """Builds the production object graph: Postgres, Redis (if configured) and model providers."""
     engine = create_engine(settings)
     sessions = create_session_factory(engine)
+    probes: dict[str, Probe] = {"database": _database_probe(engine)}
+    closers: list[Closer] = [engine.dispose]
 
-    redis: ArqRedis | None = None
+    redis = None
     if settings.redis_url:
         redis = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+        probes["redis"] = redis.ping
+        closers.append(redis.aclose)
 
-    cache: Cache = RedisCache(redis) if redis is not None else NullCache()
-    rate_limiter: RateLimiter = (
-        RedisRateLimiter(redis, limit_per_minute=settings.rate_limit_per_minute)
-        if redis is not None
-        else InMemoryRateLimiter(limit_per_minute=settings.rate_limit_per_minute)
-    )
-    queue: JobQueue = ArqJobQueue(redis) if redis is not None else InProcessJobQueue()
-
-    workspaces = PostgresWorkspaceRepository(sessions)
-    documents = PostgresDocumentRepository(sessions)
-    jobs = PostgresJobRepository(sessions)
-    usage_repo = PostgresUsageRepository(sessions)
-    index = PostgresSearchIndex(sessions, ef_search=settings.hnsw_ef_search)
-
-    raw_embedder, generator, reranker = _providers(settings)
-    embedder = CachedEmbeddingProvider(raw_embedder, cache, ttl_s=settings.embedding_cache_ttl_s)
-
-    ingestion = IngestionService(
-        documents=documents,
-        jobs=jobs,
-        queue=queue,
+    embedder, generator, reranker = _providers(settings)
+    infra = Infrastructure(
+        workspaces=PostgresWorkspaceRepository(sessions),
+        api_keys=PostgresApiKeyRepository(sessions),
+        documents=PostgresDocumentRepository(sessions),
+        jobs=PostgresJobRepository(sessions),
+        usage=PostgresUsageRepository(sessions),
+        index=PostgresSearchIndex(sessions, ef_search=settings.hnsw_ef_search),
+        cache=RedisCache(redis) if redis is not None else NullCache(),
+        queue=ArqJobQueue(redis) if redis is not None else InProcessJobQueue(),
+        rate_limiter=(
+            RedisRateLimiter(redis, limit_per_minute=settings.rate_limit_per_minute)
+            if redis is not None
+            else InMemoryRateLimiter(limit_per_minute=settings.rate_limit_per_minute)
+        ),
         embedder=embedder,
-        usage=usage_repo,
+        generator=generator,
+        reranker=reranker,
+        probes=probes,
+        closers=closers,
+    )
+    return wire(settings, infra)
+
+
+def wire(settings: Settings, infra: Infrastructure) -> Container:
+    """Assembles the services on top of ``infra``."""
+    embedder = CachedEmbeddingProvider(
+        infra.embedder, infra.cache, ttl_s=settings.embedding_cache_ttl_s
+    )
+    ingestion = IngestionService(
+        documents=infra.documents,
+        jobs=infra.jobs,
+        queue=infra.queue,
+        embedder=embedder,
+        usage=infra.usage,
         guard=InjectionGuard(),
         config=IngestionConfig(
             chunk_max_tokens=settings.chunk_max_tokens,
@@ -187,9 +239,9 @@ async def build_container(settings: Settings) -> Container:
         ),
     )
     retrieval = RetrievalService(
-        index=index,
+        index=infra.index,
         embedder=embedder,
-        reranker=reranker,
+        reranker=infra.reranker,
         config=RetrievalConfig(
             candidate_pool=settings.candidate_pool,
             rrf_k=settings.rrf_k,
@@ -200,17 +252,17 @@ async def build_container(settings: Settings) -> Container:
     )
     answers = AnswerService(
         retrieval=retrieval,
-        generator=generator,
-        workspaces=workspaces,
-        usage=usage_repo,
-        cache=cache,
+        generator=infra.generator,
+        workspaces=infra.workspaces,
+        usage=infra.usage,
+        cache=infra.cache,
         config=AnsweringConfig(
             context_token_budget=settings.context_token_budget,
             cache_ttl_s=settings.answer_cache_ttl_s,
         ),
     )
 
-    if isinstance(queue, InProcessJobQueue):
+    if isinstance(infra.queue, InProcessJobQueue):
 
         async def run_inline(job_id: UUID) -> None:
             try:
@@ -218,25 +270,25 @@ async def build_container(settings: Settings) -> Container:
             except ProviderError as exc:
                 await ingestion.fail(job_id, exc.message)
 
-        queue.bind(run_inline)
+        infra.queue.bind(run_inline)
 
     return Container(
         settings=settings,
-        engine=engine,
-        sessions=sessions,
-        redis=redis,
-        cache=cache,
-        queue=queue,
-        rate_limiter=rate_limiter,
-        workspaces=workspaces,
-        documents=documents,
-        jobs=jobs,
+        cache=infra.cache,
+        queue=infra.queue,
+        rate_limiter=infra.rate_limiter,
+        workspaces=infra.workspaces,
+        documents=infra.documents,
+        jobs=infra.jobs,
+        index=infra.index,
         embedder=embedder,
-        generator=generator,
+        generator=infra.generator,
         ingestion=ingestion,
         retrieval=retrieval,
         answers=answers,
         incidents=IncidentService(retrieval),
-        api_keys=ApiKeyService(PostgresApiKeyRepository(sessions), workspaces),
-        usage=UsageService(usage_repo, settings.model_prices()),
+        api_keys=ApiKeyService(infra.api_keys, infra.workspaces),
+        usage=UsageService(infra.usage, settings.model_prices()),
+        probes=infra.probes,
+        closers=infra.closers,
     )
