@@ -61,7 +61,7 @@ precedent-mcp = "precedent.mcp.server:main"
 
 [dependency-groups]
 dev = [
-    "fakeredis[lua]>=2.26",
+    "fakeredis[lua]>=2.41.0",
     "maturin>=1.9,<2.0",
     "mypy>=1.14",
     "pip-audit>=2.7",

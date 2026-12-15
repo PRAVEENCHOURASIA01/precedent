@@ -2156,7 +2156,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "fakeredis", extras = ["lua"], specifier = ">=2.26" },
+    { name = "fakeredis", extras = ["lua"], specifier = ">=2.41.0" },
     { name = "maturin", specifier = ">=1.9,<2.0" },
     { name = "mypy", specifier = ">=1.14" },
     { name = "pip-audit", specifier = ">=2.7" },
