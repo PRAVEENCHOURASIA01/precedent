@@ -300,10 +300,11 @@ def ask(
         return
     console.print(Markdown(result["answer"]))
     for citation in result["citations"]:
-        section = " > ".join(citation["heading_path"])
+        section = citation["heading_path"][-1] if citation["heading_path"] else ""
         console.print(
             f"  [{citation['index']}] {citation['title']}"
-            f"{f' — {section}' if section else ''} [dim]({citation['source_uri']})[/dim]"
+            f"{f' — {section}' if section else ''} [dim]{citation['source_uri']}[/dim]",
+            highlight=False,
         )
     for warning in result["warnings"]:
         err.print(f"[yellow]warning:[/yellow] {warning}")
@@ -383,7 +384,9 @@ def evaluate(
     summary: Annotated[Path | None, typer.Option(help="Write a Markdown summary here.")] = None,
     gates_file: Annotated[
         Path | None,
-        typer.Option("--gates", exists=True, help="TOML file with a [gates] table of minimums."),
+        typer.Option(
+            "--gates", exists=True, help="TOML file whose \\[gates] table lists minimums."
+        ),
     ] = None,
     gate: Annotated[
         list[str] | None, typer.Option(help="Quality gate, e.g. 'recall@5=0.8'. Repeatable.")

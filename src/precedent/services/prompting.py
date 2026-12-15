@@ -118,5 +118,7 @@ def parse_citations(text: str, valid: range) -> ParsedCitations:
         return "".join(f"[{n}]" for n in kept)
 
     cleaned = _CITATION.sub(replace, text)
-    cleaned = re.sub(r"[ \t]+([.,;:])", r"\1", cleaned).strip()
+    # Removing a citation can leave "word ." behind; only re-attach punctuation that ends a
+    # clause, so content such as "--cert ... --key ..." is left untouched.
+    cleaned = re.sub(r"[ \t]+([.,;:])(?=\s|$)", r"\1", cleaned).strip()
     return ParsedCitations(text=cleaned, cited=tuple(cited), invalid=tuple(invalid))

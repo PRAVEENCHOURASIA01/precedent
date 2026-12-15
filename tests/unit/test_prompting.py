@@ -41,5 +41,10 @@ def test_parse_citations_keeps_valid_and_reports_invalid() -> None:
     assert parsed.text == "Roll back [2]. Scale up [1]. Done [3][2]."
 
 
+def test_parse_citations_preserves_quoted_content() -> None:
+    text = "Upload it with `kubectl create secret tls x --cert ... --key ...` [1]."
+    assert parse_citations(text, range(1, 2)).text == text
+
+
 def test_no_answer_marker_is_a_sentence() -> None:
     assert NO_ANSWER in SYSTEM_PROMPT
