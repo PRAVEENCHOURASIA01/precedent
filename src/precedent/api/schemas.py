@@ -27,7 +27,11 @@ from precedent.domain.models import (
     UsageSummary,
 )
 
-Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Label = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[\w.:/@-]+$"),
+]
+"""A service name or tag: letters, digits and ``. _ : / @ -`` (e.g. ``payments-gateway``)."""
 
 
 class _Model(BaseModel):

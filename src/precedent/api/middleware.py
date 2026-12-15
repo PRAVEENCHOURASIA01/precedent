@@ -103,6 +103,8 @@ class RequestContextMiddleware:
                     status=status_code,
                     duration_ms=round(elapsed * 1000, 2),
                 )
+            # Request-scoped log context must not outlive the request.
+            structlog.contextvars.clear_contextvars()
 
     async def _too_large(self, send: Send, request_id: str) -> None:
         body = json.dumps(
