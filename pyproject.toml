@@ -62,7 +62,7 @@ precedent-mcp = "precedent.mcp.server:main"
 
 [dependency-groups]
 dev = [
-    "fakeredis>=2.26",
+    "fakeredis[lua]>=2.26",
     "maturin>=1.9,<2.0",
     "mypy>=1.14",
     "pip-audit>=2.7",
@@ -70,7 +70,6 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.25",
     "pytest-cov>=6.0",
-    "respx>=0.22",
     "ruff>=0.9",
     "testcontainers[postgres,redis]>=4.9",
     "types-pyyaml>=6.0",
@@ -166,14 +165,23 @@ markers = [
     "integration: needs Docker (Postgres and Redis via Testcontainers)",
     "e2e: runs the HTTP server and the MCP server as real processes",
 ]
-filterwarnings = ["error", "ignore::DeprecationWarning:testcontainers.*", "ignore::ResourceWarning"]
+filterwarnings = [
+    "error",
+    "ignore::DeprecationWarning:testcontainers.*",
+    "ignore::ResourceWarning",
+    # arq's Worker.close() still calls redis' deprecated close(); not our code.
+    "ignore:Call to deprecated close:DeprecationWarning",
+]
 
 [tool.coverage.run]
 source = ["precedent"]
 branch = true
-omit = ["src/precedent/_core.pyi"]
+# Alembic executes migration scripts through its own loader; tests/integration/test_migrations.py
+# exercises them (upgrade, drift check, downgrade) without coverage attribution.
+omit = ["src/precedent/_core.pyi", "*/precedent/migrations/*"]
 
 [tool.coverage.report]
+fail_under = 85
 show_missing = true
 skip_covered = true
 exclude_also = [
