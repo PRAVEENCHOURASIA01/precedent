@@ -113,7 +113,7 @@ message naming the setting. The source of truth is `src/precedent/config.py`.
 | `PRECEDENT_METRICS_ENABLED` | `true` | `/metrics` on the API |
 | `PRECEDENT_TRACING_ENABLED` | `false` | OpenTelemetry traces over OTLP/HTTP |
 | `PRECEDENT_OTLP_ENDPOINT` | | e.g. `http://otel-collector:4318`; standard `OTEL_*` variables also apply |
-| `PRECEDENT_SERVICE_NAME` | `precedent` | `service.name` resource attribute |
+| `PRECEDENT_SERVICE_NAME` | `precedent` | Prefix of the trace `service.name`: `precedent-api`, `precedent-worker` |
 
 ### Clients (CLI and MCP server)
 
