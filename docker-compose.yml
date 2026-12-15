@@ -1,0 +1,122 @@
+# Local and single-host deployment.
+#
+#   docker compose up -d                          # Postgres, Redis, migrations, API, worker
+#   docker compose run --rm cli ingest examples/corpus
+#   docker compose run --rm cli ask "How do I mitigate pgbouncer pool exhaustion?"
+#   docker compose --profile observability up -d  # + Prometheus (:9090) and Jaeger (:16686)
+#
+# Settings come from .env when present (see .env.example); the defaults below run the offline
+# provider with a development API key, so no OpenAI key is needed to try it.
+
+name: precedent
+
+x-app: &app
+  image: ${PRECEDENT_IMAGE:-precedent:local}
+  build:
+    context: .
+  restart: unless-stopped
+  env_file:
+    - path: .env
+      required: false
+  environment: &app-env
+    PRECEDENT_ENV: ${PRECEDENT_ENV:-development}
+    PRECEDENT_DATABASE_URL: postgresql+asyncpg://precedent:${POSTGRES_PASSWORD:-precedent}@postgres:5432/precedent
+    PRECEDENT_REDIS_URL: redis://redis:6379/0
+    PRECEDENT_BOOTSTRAP_API_KEY: ${PRECEDENT_BOOTSTRAP_API_KEY:-pk_dev_local_only_do_not_use_in_production}
+    PRECEDENT_OTLP_ENDPOINT: http://jaeger:4318
+  depends_on: &app-depends
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: precedent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-precedent}
+      POSTGRES_DB: precedent
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U precedent -d precedent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *app
+    command: ["db", "upgrade"]
+    restart: "no"
+    healthcheck:
+      disable: true
+
+  api:
+    <<: *app
+    command: ["serve"]
+    ports:
+      - "${PRECEDENT_API_PORT:-8000}:8000"
+    depends_on:
+      <<: *app-depends
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/metrics', timeout=2)"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      <<: *app-depends
+      migrate:
+        condition: service_completed_successfully
+
+  # A client container for one-off commands: `docker compose run --rm cli <command>`.
+  cli:
+    <<: *app
+    profiles: ["tools"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    environment:
+      <<: *app-env
+      PRECEDENT_URL: http://api:8000
+      PRECEDENT_API_KEY: ${PRECEDENT_BOOTSTRAP_API_KEY:-pk_dev_local_only_do_not_use_in_production}
+    depends_on:
+      api:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: ["observability"]
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  jaeger:
+    image: jaegertracing/jaeger:2.9.0
+    profiles: ["observability"]
+    ports:
+      - "16686:16686"
+
+volumes:
+  postgres-data:
+  redis-data:

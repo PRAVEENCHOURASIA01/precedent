@@ -1,0 +1,22 @@
+# Keep the build context small and free of local state and secrets.
+.git
+.github
+.venv
+target
+reports
+docs
+tests
+benchmarks
+**/__pycache__
+**/*.py[cod]
+**/*.so
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.coverage*
+htmlcov
+.env
+.env.*
+!.env.example
+*.md
+!README.md
