@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import re
 from typing import TYPE_CHECKING, Final
 
@@ -25,8 +24,10 @@ if TYPE_CHECKING:
 OFFLINE_EMBEDDING_MODEL: Final = "offline-hash-1536"
 OFFLINE_ANSWER_MODEL: Final = "offline-extractive"
 
-_SENTENCE_SPLIT: Final = re.compile(r"(?<=[.!?])\s+|\n+")
-_MARKUP: Final = re.compile(r"^\s*(#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)")
+_SENTENCE_SPLIT: Final = re.compile(r"(?<=[.!?])\s+(?=[A-Z`*\"(])")
+_LIST_ITEM: Final = re.compile(r"^\s*([-*+]|\d+[.)])\s+")
+_BLOCKQUOTE: Final = re.compile(r"^\s*>\s*")
+_METADATA: Final = re.compile(r"^\*\*[^*]{1,40}:\*\*")
 _MIN_SENTENCE_CHARS: Final = 25
 _MAX_SENTENCE_CHARS: Final = 400
 
@@ -41,59 +42,85 @@ class OfflineEmbeddingProvider:
         return EmbeddingBatch(vectors=vectors, usage=TokenUsage(), model=self.model)
 
 
-def _sentences(text: str) -> list[str]:
-    out = []
-    in_code = False
-    for raw in _SENTENCE_SPLIT.split(text):
-        line = raw.strip()
-        if line.startswith(("```", "~~~")):
-            in_code = not in_code
+def candidate_sentences(text: str) -> list[str]:
+    """Splits Markdown into quotable sentences.
+
+    Hard-wrapped lines are re-joined, list items stay separate, and headings (used as context
+    instead), fenced code and ``**Label:** value`` metadata lines are skipped.
+    """
+    sentences: list[str] = []
+    for block in re.split(r"\n\s*\n", text):
+        lines = [line.strip() for line in block.strip().splitlines() if line.strip()]
+        if not lines or lines[0].startswith(("```", "~~~")):
             continue
-        if in_code or not line:
-            continue
-        line = _MARKUP.sub("", line).strip()
-        if _MIN_SENTENCE_CHARS <= len(line) <= _MAX_SENTENCE_CHARS:
-            out.append(line)
-    return out
+        units: list[str] = []
+        for line in lines:
+            if line.startswith("#"):
+                continue
+            if not units or _LIST_ITEM.match(line):
+                units.append(line)
+            else:
+                units[-1] = f"{units[-1]} {line}"
+        for unit in units:
+            cleaned = _BLOCKQUOTE.sub("", _LIST_ITEM.sub("", unit)).strip()
+            if _METADATA.match(cleaned):
+                continue
+            sentences.extend(
+                sentence
+                for sentence in _SENTENCE_SPLIT.split(cleaned)
+                if _MIN_SENTENCE_CHARS <= len(sentence) <= _MAX_SENTENCE_CHARS
+            )
+    return sentences
 
 
 class OfflineAnswerGenerator:
-    """Extractive answers.
+    """Extractive answers ranked by BM25 (Rust) over the sentences of the top sources.
 
-    Takes up to two sentences from the first source and one from each of the next two.
+    The first source contributes up to two sentences, each later source at most one, and only
+    sentences that share terms with the question are quoted.
     """
 
-    def __init__(self, *, max_sources: int = 3) -> None:
+    def __init__(self, *, max_sources: int = 3, max_lines: int = 5) -> None:
         self._max_sources = max_sources
+        self._max_lines = max_lines
 
     @property
     def model(self) -> str:
         return OFFLINE_ANSWER_MODEL
 
     async def generate(self, question: str, sources: Sequence[SourceContext]) -> Generation:
-        question_terms = set(_core.tokenize(question))
-        lines: list[str] = []
+        pool: list[tuple[int, int, str, str]] = []  # (position, order, sentence, scored text)
         for position, source in enumerate(sources[: self._max_sources]):
             chunk = source.hit.chunk
-            # A sentence inherits the terms of its document title and section headings, so
-            # "Restart the pool." under "## Fix" answers "how do I fix ...?".
-            context_terms = set(
-                _core.tokenize(" ".join((chunk.document_title, *chunk.heading_path)))
+            # Sentences inherit their document title and section headings as context, so
+            # "Roll back the deploy." under "## Resolution" answers "how was it resolved?".
+            context = " ".join((chunk.document_title, *chunk.heading_path))
+            pool.extend(
+                (position, order, sentence, f"{sentence} {context}")
+                for order, sentence in enumerate(candidate_sentences(chunk.text))
             )
-            scored = []
-            for order, sentence in enumerate(_sentences(chunk.text)):
-                terms = set(_core.tokenize(sentence))
-                overlap = len(question_terms & (terms | context_terms))
-                scored.append((overlap / math.sqrt(len(terms) or 1), -order, sentence))
-            # The top-ranked source always contributes; later ones only if they overlap.
-            if position > 0:
-                scored = [item for item in scored if item[0] > 0]
-            scored.sort(reverse=True)
-            picks = 2 if position == 0 else 1
-            chosen = sorted(scored[:picks], key=lambda item: -item[1])  # keep document order
-            lines.extend(f"- {sentence.rstrip()} [{source.index}]" for _, _, sentence in chosen)
-
-        if not lines:
+        if not pool:
             return Generation(text=NO_ANSWER, usage=TokenUsage(), model=self.model)
+
+        scores = _core.bm25_scores(question, [scored for *_, scored in pool])
+        chosen: list[tuple[int, int, str]] = []
+        for position in range(min(len(sources), self._max_sources)):
+            ranked = sorted(
+                (
+                    (score, order, sentence)
+                    for (pos, order, sentence, _), score in zip(pool, scores, strict=True)
+                    if pos == position and score > 0
+                ),
+                key=lambda item: (-item[0], item[1]),
+            )
+            picks = 2 if position == 0 else 1
+            chosen.extend((position, order, sentence) for _, order, sentence in ranked[:picks])
+        chosen = sorted(chosen)[: self._max_lines]
+        if not chosen:
+            return Generation(text=NO_ANSWER, usage=TokenUsage(), model=self.model)
+
+        lines = [
+            f"- {sentence.rstrip()} [{sources[position].index}]" for position, _, sentence in chosen
+        ]
         text = "From the indexed knowledge:\n" + "\n".join(lines)
         return Generation(text=text, usage=TokenUsage(), model=self.model)
