@@ -71,7 +71,7 @@ dev = [
     "pytest-cov>=6.0",
     "ruff>=0.9",
     "testcontainers[postgres,redis]>=4.9",
-    "types-pyyaml>=6.0",
+    "types-pyyaml>=6.0.12.20261217",
 ]
 
 [tool.maturin]
